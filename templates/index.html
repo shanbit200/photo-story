@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Story</title>
+<style>
+  :root { --bg:#f7f6f3; --card:#fff; --ink:#1f1f1f; --muted:#666; --line:#e3e1dc; --accent:#2f6fde; --err:#b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161616; --card:#212121; --ink:#ececec; --muted:#a0a0a0; --line:#333; --accent:#7aa7ff; --err:#ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { margin:0 0 4px; font-size:28px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  h2 { font-size:18px; margin:0 0 12px; }
+  button, .btn { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:10px 16px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; }
+  button.secondary { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  button:disabled { opacity:.5; cursor:wait; }
+  label { display:block; font-weight:600; margin:12px 0 4px; }
+  input, select, textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
+  textarea { resize:vertical; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  @media (max-width:600px) { .row { grid-template-columns:1fr; } }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:12px; }
+  .photo { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--bg); }
+  .photo img { width:100%; aspect-ratio:1; object-fit:cover; display:block; }
+  .photo .meta { font-size:13px; color:var(--muted); padding:6px 8px 0; }
+  .photo textarea { border:0; border-top:1px solid var(--line); border-radius:0; font-size:14px; min-height:72px; }
+  .tags { font-size:13px; color:var(--accent); padding:0 8px 8px; }
+  .status { color:var(--muted); margin-top:10px; min-height:1.5em; }
+  .status.error { color:var(--err); }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:16px; }
+  .hidden { display:none; }
+  .top { display:flex; justify-content:space-between; align-items:start; gap:12px; }
+  .top a { color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div>
+      <h1>Photo Story</h1>
+      <p class="sub">Pick photos from a Google Photos album, and get AI captions and a story.</p>
+    </div>
+    {% if signed_in %}<a href="/logout">Sign out</a>{% endif %}
+  </div>
+
+  {% if not signed_in %}
+  <section>
+    <h2>Get started</h2>
+    <p>Sign in with Google. You choose which photos the app can see, and it can't read the rest of your library.</p>
+    <a class="btn" href="/login">Sign in with Google</a>
+  </section>
+  {% else %}
+
+  <section>
+    <h2>1. Pick photos</h2>
+    <p>Google Photos opens in a new tab. Go to <b>Albums</b>, open your album and select up to {{ max_photos }} photos, then click <b>Done</b>.</p>
+    <button id="pick">Open Google Photos picker</button>
+    <div id="pick-status" class="status"></div>
+  </section>
+
+  <section id="step2" class="hidden">
+    <h2>2. Write the story</h2>
+    <div class="row">
+      <div>
+        <label for="tone">Tone</label>
+        <select id="tone">
+          {% for key, desc in tones.items() %}<option value="{{ key }}">{{ key|capitalize }} ({{ desc }})</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="language">Language</label>
+        <input id="language" value="English">
+      </div>
+    </div>
+    <label for="context">Context (optional)</label>
+    <textarea id="context" rows="2" placeholder="e.g. Weekend trip to Kyoto with my sister Mia, March 2026"></textarea>
+    <div class="actions"><button id="generate">Generate captions and story</button></div>
+    <div id="gen-status" class="status"></div>
+  </section>
+
+  <section id="story-section" class="hidden">
+    <h2>3. Your story <span class="sub">(edit anything)</span></h2>
+    <label for="title">Title</label>
+    <input id="title">
+    <label for="story">Story</label>
+    <textarea id="story" rows="10"></textarea>
+    <div class="actions">
+      <button class="secondary" id="copy">Copy everything</button>
+      <button id="save">Save as a new Google Photos album</button>
+    </div>
+    <div id="save-status" class="status"></div>
+  </section>
+
+  <section id="photos-section" class="hidden">
+    <h2>Photos</h2>
+    <div id="grid" class="grid"></div>
+  </section>
+  {% endif %}
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let photos = [];
+
+function setStatus(id, text, isError = false) {
+  const el = $(id);
+  el.textContent = text;
+  el.classList.toggle("error", isError);
+}
+
+async function api(path, options = {}) {
+  const resp = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+  return data;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function renderPhotos(result) {
+  const grid = $("grid");
+  grid.innerHTML = "";
+  photos.forEach((p, i) => {
+    const card = document.createElement("div");
+    card.className = "photo";
+    const img = document.createElement("img");
+    img.src = p.thumb; img.alt = p.filename; img.loading = "lazy";
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `#${p.number} · ${p.takenAt ? p.takenAt.slice(0, 10) : ""}`;
+    card.append(img, meta);
+    if (result) {
+      const c = result.captions[i];
+      const ta = document.createElement("textarea");
+      ta.value = c.caption; ta.dataset.index = i; ta.className = "caption";
+      const tags = document.createElement("div");
+      tags.className = "tags";
+      tags.textContent = c.hashtags.map((t) => "#" + t).join(" ");
+      card.append(ta, tags);
+    }
+    grid.append(card);
+  });
+  $("photos-section").classList.remove("hidden");
+}
+
+$("pick")?.addEventListener("click", async () => {
+  // Open the tab right away (inside the click) so popup blockers allow it.
+  const win = window.open("about:blank", "_blank");
+  $("pick").disabled = true;
+  try {
+    const s = await api("/api/picker/start", { method: "POST" });
+    if (win) win.location = s.pickerUri; else window.open(s.pickerUri, "_blank");
+    setStatus("pick-status", "Waiting for you to finish picking in the Google Photos tab…");
+    const interval = Math.max(2000, parseFloat(s.pollInterval) * 1000 || 3000);
+    for (let tries = 0; tries < 300; tries++) {
+      await sleep(interval);
+      const st = await api(`/api/picker/${s.sessionId}`);
+      if (st.ready) break;
+    }
+    const data = await api(`/api/picker/${s.sessionId}/items`, { method: "POST" });
+    photos = data.photos;
+    if (!photos.length) throw new Error("No photos were picked.");
+    renderPhotos(null);
+    $("story-section").classList.add("hidden");
+    if (data.tooMany) {
+      setStatus("pick-status", `You picked ${photos.length} photos. The limit is {{ max_photos }}, so please pick again.`, true);
+    } else {
+      setStatus("pick-status", `${photos.length} photo(s) ready.`);
+      $("step2").classList.remove("hidden");
+    }
+  } catch (e) {
+    setStatus("pick-status", e.message, true);
+  } finally {
+    $("pick").disabled = false;
+  }
+});
+
+$("generate")?.addEventListener("click", async () => {
+  $("generate").disabled = true;
+  setStatus("gen-status", "Claude is looking at your photos… this can take a minute.");
+  try {
+    const result = await api("/api/generate", {
+      method: "POST",
+      body: { tone: $("tone").value, language: $("language").value, context: $("context").value },
+    });
+    $("title").value = result.title;
+    $("story").value = result.story.join("\n\n");
+    renderPhotos(result);
+    $("story-section").classList.remove("hidden");
+    setStatus("gen-status", "Done. Edit anything below.");
+  } catch (e) {
+    setStatus("gen-status", e.message, true);
+  } finally {
+    $("generate").disabled = false;
+  }
+});
+
+function currentEdits() {
+  return {
+    title: $("title").value.trim(),
+    story: $("story").value.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean),
+    captions: [...document.querySelectorAll("textarea.caption")].map((t) => t.value.trim()),
+  };
+}
+
+$("copy")?.addEventListener("click", async () => {
+  const { title, story, captions } = currentEdits();
+  const text = [title, "", ...story.flatMap((p) => [p, ""]),
+    ...captions.map((c, i) => `${i + 1}. ${photos[i].filename}: ${c}`)].join("\n");
+  await navigator.clipboard.writeText(text);
+  setStatus("save-status", "Copied to clipboard.");
+});
+
+$("save")?.addEventListener("click", async () => {
+  $("save").disabled = true;
+  setStatus("save-status", "Creating the album and uploading photos…");
+  try {
+    const res = await api("/api/save-album", { method: "POST", body: currentEdits() });
+    const el = $("save-status");
+    el.classList.remove("error");
+    el.textContent = "Album created: ";
+    const a = document.createElement("a");
+    a.href = res.albumUrl; a.target = "_blank"; a.textContent = "open in Google Photos";
+    el.append(a);
+  } catch (e) {
+    setStatus("save-status", e.message, true);
+  } finally {
+    $("save").disabled = false;
+  }
+});
+</script>
+</body>
+</html>
