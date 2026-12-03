@@ -2,3 +2,5 @@
 .env
 client_secret*.json
 __pycache__/
+.DS_Store
+.pytest_cache/
